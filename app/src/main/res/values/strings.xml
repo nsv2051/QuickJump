@@ -11,8 +11,8 @@
     <string name="short_cainiao">菜鸟</string>
     <string name="short_taobao">淘宝</string>
     <string name="short_pdd">拼多多</string>
-    <string name="short_express">淘宝</string>
-    <string name="short_pdd_pending">拼多多</string>
+    <string name="short_express">淘宝快递</string>
+    <string name="short_pdd_pending">拼多多快递</string>
     <string name="short_douyin">抖音</string>
     <string name="short_jd">京东</string>
     <string name="short_xhs">小红书</string>
@@ -20,6 +20,8 @@
     <string name="short_ks">快手</string>
     <string name="short_dewu">得物</string>
     <string name="short_vip">唯品会</string>
+    <string name="short_taobao_orders">淘宝订单</string>
+    <string name="short_cainiao_home">菜鸟</string>
 
     <!-- 卡片副标题 -->
     <string name="desc_cainiao">驿站扫码取件</string>
@@ -34,6 +36,8 @@
     <string name="desc_ks">快手小店</string>
     <string name="desc_dewu">得物订单</string>
     <string name="desc_vip">唯品订单</string>
+    <string name="desc_taobao_orders">我的订单</string>
+    <string name="desc_cainiao_home">App 首页</string>
 
     <!-- 排序编辑 -->
     <string name="edit_layout">编辑布局</string>
@@ -47,7 +51,7 @@
     <string name="item_hidden">已隐藏，退出编辑后不再显示</string>
     <string name="item_shown">已取消隐藏</string>
 
-    <string name="edit_hint">长按卡片可自定义入口链接\n右上角铅笔可调整顺序、隐藏入口</string>
+    <string name="edit_hint">长按卡片可复制为自定义入口\n右上角铅笔可调整顺序、隐藏入口</string>
     <string name="about_title">关于</string>
 
     <!-- 目标 App 未安装 -->
@@ -56,7 +60,7 @@
     <string name="got_it">知道了</string>
 
     <!-- 「关于」页内容（固定文案，不向用户提供修改入口） -->
-    <string name="about_text">关于「快捷跳转」\n\n这是一个纯本地的快递入口小工具：\n· 不联网、不申请权限、不收集任何数据\n· 十二个入口直达取件码 / 待取快递页面\n· 长按任意按钮可自定义入口链接\n\n——————\n\n原作者：chuhe0719（https://github.com/chuhe0719/QuickJump）\n二改作者：Haven-Lv（https://github.com/Haven-Lv/QuickJump）\n（觉得好用的可以点一个Star）</string>
+    <string name="about_text">关于「快捷跳转」\n\n这是一个纯本地的快递入口小工具：\n· 不联网、不申请权限、不收集任何数据\n· 十四个入口直达取件码 / 待取快递页面\n· 长按任意按钮可自定义入口链接\n\n——————\n\n原作者：chuhe0719（https://github.com/chuhe0719/QuickJump）\n二改作者：Haven-Lv（https://github.com/Haven-Lv/QuickJump）\n（觉得好用的可以点一个Star）</string>
 
     <!-- 桌面长按快捷菜单：只放 3 个身份码入口（shortLabel 建议不超过 10 个字） -->
     <string name="shortcut_cainiao">菜鸟身份码</string>
@@ -65,4 +69,36 @@
     <string name="shortcut_taobao_long">淘宝身份码</string>
     <string name="shortcut_pdd">拼多多身份码</string>
     <string name="shortcut_pdd_long">拼多多身份码</string>
+
+    <!-- 复制式自定义卡片 -->
+    <string name="custom_add_title">+ 自定义</string>
+    <string name="custom_add_desc">点此新建</string>
+    <string name="custom_entry_title">自定义入口</string>
+    <string name="custom_edit_title">编辑自定义入口</string>
+    <string name="custom_title_hint">标题</string>
+    <string name="custom_desc_hint">说明</string>
+    <string name="custom_link_hint">跳转链接（每行一条）</string>
+    <string name="custom_icon_hint">图标沿用来源卡片，如需换图标请复制另一张卡片</string>
+    <string name="custom_manager_title">自定义入口</string>
+    <string name="custom_none">暂无自定义入口</string>
+
+    <string name="menu_edit_links">编辑入口链接</string>
+    <string name="menu_edit_card">编辑此卡片</string>
+    <string name="menu_copy_custom">复制为自定义入口</string>
+    <string name="menu_delete_custom">删除此自定义入口</string>
+
+    <string name="title_required">标题不能为空</string>
+    <string name="delete_confirm">确定删除「%1$s」？</string>
+    <string name="delete">删除</string>
+    <string name="save">保存</string>
+    <string name="cancel">取消</string>
+    <string name="close">关闭</string>
+    <string name="diagnostics">入口体检</string>
+
+    <string name="export_clipboard">导出到剪贴板</string>
+    <string name="import_clipboard">从剪贴板导入</string>
+    <string name="export_empty">暂无可导出的内容</string>
+    <string name="export_done">已复制，可粘贴保存</string>
+    <string name="import_result">已导入 %1$d 项，跳过 %2$d 项</string>
+    <string name="import_failed">导入失败：内容无法识别</string>
 </resources>

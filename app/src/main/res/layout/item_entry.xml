@@ -16,10 +16,10 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:gravity="center_horizontal"
-        android:minHeight="128dp"
+        android:minHeight="118dp"
         android:orientation="vertical"
         android:paddingStart="10dp"
-        android:paddingTop="14dp"
+        android:paddingTop="12dp"
         android:paddingEnd="10dp"
         android:paddingBottom="10dp">
 
@@ -69,23 +69,23 @@
 
             <ImageButton
                 android:id="@+id/move_left"
-                android:layout_width="26dp"
-                android:layout_height="26dp"
+                android:layout_width="32dp"
+                android:layout_height="32dp"
                 android:background="@drawable/bg_soft_button"
                 android:contentDescription="@string/move_left"
-                android:padding="6dp"
+                android:padding="7dp"
                 android:scaleType="fitCenter"
                 android:src="@drawable/ic_chevron_left"
                 android:tint="@color/icon_secondary" />
 
             <ImageButton
                 android:id="@+id/move_right"
-                android:layout_width="26dp"
-                android:layout_height="26dp"
+                android:layout_width="32dp"
+                android:layout_height="32dp"
                 android:layout_marginStart="10dp"
                 android:background="@drawable/bg_soft_button"
                 android:contentDescription="@string/move_right"
-                android:padding="6dp"
+                android:padding="7dp"
                 android:scaleType="fitCenter"
                 android:src="@drawable/ic_chevron_right"
                 android:tint="@color/icon_secondary" />
@@ -95,14 +95,14 @@
     <!-- 右上角：隐藏 / 取消隐藏（仅编辑模式可见） -->
     <ImageButton
         android:id="@+id/btn_hide"
-        android:layout_width="24dp"
-        android:layout_height="24dp"
+        android:layout_width="30dp"
+        android:layout_height="30dp"
         android:layout_gravity="top|end"
         android:layout_marginTop="3dp"
         android:layout_marginEnd="3dp"
         android:background="@drawable/bg_soft_button"
         android:contentDescription="@string/hide_item"
-        android:padding="5dp"
+        android:padding="6dp"
         android:scaleType="fitCenter"
         android:src="@drawable/ic_hide_minus"
         android:visibility="gone" />

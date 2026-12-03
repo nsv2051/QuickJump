@@ -1,6 +1,8 @@
 package com.haven.quickjump
 
 import android.content.ActivityNotFoundException
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.res.ColorStateList
@@ -11,6 +13,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.text.method.LinkMovementMethod
 import android.text.util.Linkify
+import android.util.Base64
 import android.view.Gravity
 import android.view.View
 import android.widget.EditText
@@ -26,6 +29,8 @@ import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import org.json.JSONArray
+import org.json.JSONObject
 import java.util.Collections
 
 /**
@@ -55,6 +60,21 @@ class MainActivity : AppCompatActivity() {
         val chains: List<Chain>,
         val openAppPkgs: List<String> = emptyList(),
         val webUri: String? = null
+    )
+
+    /**
+     * 统一的卡片模型：内置卡与自定义卡共用同一套渲染/跳转/排序逻辑。
+     * iconKey 始终指向一个内置 key，自定义卡复制时也沿用来源的 iconKey，
+     * 这样图标资源不必写进自定义 JSON。
+     */
+    private data class CardModel(
+        val key: String,
+        val title: String,
+        val desc: String,
+        val iconKey: String,
+        val group: String,
+        val entry: Entry,
+        val custom: Boolean
     )
 
     private val prefs by lazy {
@@ -114,7 +134,8 @@ class MainActivity : AppCompatActivity() {
             GROUP_PACKAGES, R.string.group_packages, R.drawable.ic_section_package, R.color.group_packages_tint,
             listOf(
                 KEY_EXPRESS, KEY_PDD_PENDING, KEY_DOUYIN, KEY_JD,
-                KEY_XHS, KEY_BILI, KEY_KS, KEY_DEWU, KEY_VIP
+                KEY_XHS, KEY_BILI, KEY_KS, KEY_DEWU, KEY_VIP, KEY_TAOBAO_ORDERS,
+                KEY_CAINIAO_HOME
             ), 3
         )
     )
@@ -155,6 +176,12 @@ class MainActivity : AppCompatActivity() {
         ),
         KEY_VIP to ItemMeta(
             R.string.short_vip, R.string.desc_vip, R.drawable.ic_vip, R.color.tile_vip
+        ),
+        KEY_TAOBAO_ORDERS to ItemMeta(
+            R.string.short_taobao_orders, R.string.desc_taobao_orders, R.drawable.ic_taobao, R.color.tile_taobao
+        ),
+        KEY_CAINIAO_HOME to ItemMeta(
+            R.string.short_cainiao_home, R.string.desc_cainiao_home, R.drawable.ic_cainiao, R.color.tile_cainiao
         )
     )
 
@@ -268,9 +295,13 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener { swapGroups() }
         }
 
-        // 按列数切分成多行，行尾用占位控件补齐，保证每张卡片等宽
+        // 按列数切分成多行，行尾用占位控件补齐，保证每张卡片等宽。
+        // 编辑模式下额外追加一个「+ 自定义」占位卡，它不属于 order/hidden。
         val rows = view.findViewById<LinearLayout>(R.id.items_container)
-        visibleItems.chunked(def.columns).forEach { chunk ->
+        val cardMap = cardsByKey()
+        val rendered = visibleItems.mapNotNull { cardMap[it] }
+        val cells: List<CardModel?> = if (editMode) rendered + listOf(null) else rendered
+        cells.chunked(def.columns).forEach { chunk ->
             val row = LinearLayout(this).apply {
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
@@ -279,8 +310,14 @@ class MainActivity : AppCompatActivity() {
                 orientation = LinearLayout.HORIZONTAL
                 isBaselineAligned = false
             }
-            chunk.forEach { itemKey ->
-                row.addView(makeItemView(groupKey, itemKey, allItems.indexOf(itemKey), allItems.size))
+            chunk.forEach { card ->
+                if (card == null) {
+                    row.addView(makeAddCardView(groupKey))
+                } else {
+                    row.addView(
+                        makeItemView(card, allItems.indexOf(card.key), allItems.size)
+                    )
+                }
             }
             repeat((def.columns - chunk.size).coerceAtLeast(0)) {
                 row.addView(makePlaceholder())
@@ -288,6 +325,32 @@ class MainActivity : AppCompatActivity() {
             rows.addView(row)
         }
         return view
+    }
+
+    /** 编辑模式下的「+ 自定义」占位卡，点击后以本组第一个内置卡为模板新建。 */
+    private fun makeAddCardView(groupKey: String): View {
+        val card = layoutInflater.inflate(
+            R.layout.item_entry, findViewById<LinearLayout>(R.id.group_container), false
+        )
+        val gap = dp(4)
+        card.layoutParams = LinearLayout.LayoutParams(
+            0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f
+        ).also { it.setMargins(gap, gap, gap, gap) }
+
+        card.findViewById<ImageView>(R.id.item_icon).apply {
+            setImageResource(R.drawable.ic_section_package)
+            backgroundTintList = ColorStateList.valueOf(
+                ContextCompat.getColor(context, R.color.section_icon_bg)
+            )
+        }
+        card.findViewById<TextView>(R.id.item_title).setText(R.string.custom_add_title)
+        card.findViewById<TextView>(R.id.item_desc).setText(R.string.custom_add_desc)
+        card.findViewById<LinearLayout>(R.id.edit_bar).visibility = View.GONE
+        card.findViewById<ImageButton>(R.id.btn_hide).visibility = View.GONE
+        card.isClickable = true
+        card.isLongClickable = false
+        card.setOnClickListener { createBlankCustom(groupKey) }
+        return card
     }
 
     /** 补齐空位用，不可见但占同样宽度 */
@@ -299,8 +362,8 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun makeItemView(groupKey: String, itemKey: String, index: Int, count: Int): View {
-        val meta = itemMeta.getValue(itemKey)
+    private fun makeItemView(cardModel: CardModel, index: Int, count: Int): View {
+        val meta = metaFor(cardModel.iconKey)
         val card = layoutInflater.inflate(
             R.layout.item_entry, findViewById<LinearLayout>(R.id.group_container), false
         )
@@ -316,32 +379,29 @@ class MainActivity : AppCompatActivity() {
                 ContextCompat.getColor(context, meta.tileTintRes)
             )
         }
-        card.findViewById<TextView>(R.id.item_title).setText(meta.titleRes)
-        card.findViewById<TextView>(R.id.item_desc).setText(meta.descRes)
+        card.findViewById<TextView>(R.id.item_title).setText(cardModel.title)
+        card.findViewById<TextView>(R.id.item_desc).setText(cardModel.desc)
         card.findViewById<LinearLayout>(R.id.edit_bar).visibility =
             if (editMode) View.VISIBLE else View.GONE
 
         // 隐藏开关：仅编辑模式可见；处于隐藏状态时高亮并让整张卡片变暗
-        val hidden = isHidden(itemKey)
+        val hidden = isHidden(cardModel.key)
         card.findViewById<ImageButton>(R.id.btn_hide).apply {
             visibility = if (editMode) View.VISIBLE else View.GONE
             imageTintList = ColorStateList.valueOf(
                 ContextCompat.getColor(context, if (hidden) R.color.accent else R.color.icon_secondary)
             )
-            setOnClickListener { toggleHidden(itemKey) }
+            setOnClickListener { toggleHidden(cardModel.key) }
         }
         card.alpha = if (editMode && hidden) 0.4f else 1f
 
         card.isClickable = !editMode
-        card.isLongClickable = !editMode
-        card.setOnClickListener { if (!editMode) jumpFor(itemKey) }
+        // 复制不受编辑模式限制：编辑布局时也能长按复制
+        card.isLongClickable = true
+        card.setOnClickListener { if (!editMode) jumpFor(cardModel.key) }
         card.setOnLongClickListener {
-            if (editMode) {
-                false
-            } else {
-                showEditDialog(itemKey)
-                true
-            }
+            showCardMenu(cardModel)
+            true
         }
 
         val left = card.findViewById<ImageButton>(R.id.move_left)
@@ -350,8 +410,8 @@ class MainActivity : AppCompatActivity() {
         right.isEnabled = index < count - 1
         left.alpha = if (left.isEnabled) 1f else 0.25f
         right.alpha = if (right.isEnabled) 1f else 0.25f
-        left.setOnClickListener { moveItem(groupKey, itemKey, -1) }
-        right.setOnClickListener { moveItem(groupKey, itemKey, 1) }
+        left.setOnClickListener { moveItem(cardModel.group, cardModel.key, -1) }
+        right.setOnClickListener { moveItem(cardModel.group, cardModel.key, 1) }
 
         return card
     }
@@ -363,9 +423,12 @@ class MainActivity : AppCompatActivity() {
         return saved + groups.keys.filter { it !in saved }
     }
 
-    /** 组内顺序：同样做一次兜底，避免以后新增入口时丢失 */
+    /** 组内顺序：内置卡在前，自定义卡按保存顺序补在后面；同样做兜底 */
     private fun currentItemOrder(groupKey: String): List<String> {
-        val defaults = groups.getValue(groupKey).defaultItems
+        val customKeys = customCards()
+            .filter { it.group == groupKey }
+            .map { it.key }
+        val defaults = groups.getValue(groupKey).defaultItems + customKeys
         val saved = prefs.getString(PREF_ORDER_ITEMS + groupKey, null)
             ?.split(",")?.filter { it in defaults } ?: emptyList()
         return saved + defaults.filter { it !in saved }
@@ -420,16 +483,23 @@ class MainActivity : AppCompatActivity() {
 
     private fun handleDispatchIntent(intent: Intent?) {
         val key = intent?.getStringExtra(EXTRA_TARGET) ?: return
-        if (ENTRIES.containsKey(key)) jumpFor(key)
+        if (cardsByKey().containsKey(key)) jumpFor(key)
     }
 
-    /** 应用用户自定义链接（若有）后执行跳转 */
+    /** 应用用户自定义链接（若有）后执行跳转；未知 key 直接忽略 */
     private fun jumpFor(key: String) {
-        val base = ENTRIES.getValue(key)
+        val card = cardsByKey()[key] ?: return
+        if (card.custom) {
+            // 自定义卡的链已完整存在 JSON 中，不再读内置链接覆盖
+            jump(card.entry)
+            return
+        }
+        val base = card.entry
         val custom = loadCustomUris(key)
-        val entry = if (custom.isNotEmpty()) {
+        val first = base.chains.firstOrNull()
+        val entry = if (custom.isNotEmpty() && first != null) {
             // 自定义链接替换第一条链；其余内置链仍作为兜底
-            base.copy(chains = listOf(base.chains.first().copy(uris = custom)) + base.chains.drop(1))
+            base.copy(chains = listOf(first.copy(uris = custom)) + base.chains.drop(1))
         } else {
             base
         }
@@ -477,7 +547,6 @@ class MainActivity : AppCompatActivity() {
     private fun tryOpen(uri: String, pkg: String?): Boolean {
         val intent = Intent(Intent.ACTION_VIEW, Uri.parse(uri))
         if (pkg != null) intent.setPackage(pkg)
-        intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         return try {
             startActivity(intent)
             true
@@ -535,8 +604,9 @@ class MainActivity : AppCompatActivity() {
         AlertDialog.Builder(this)
             .setTitle(getString(R.string.about_title))
             .setView(scroll)
-            .setPositiveButton("关闭", null)
-            .setNeutralButton("入口体检") { _, _ -> showDiagnostics() }
+            .setPositiveButton(R.string.close, null)
+            .setNeutralButton(R.string.diagnostics) { _, _ -> showDiagnostics() }
+            .setNegativeButton(R.string.custom_manager_title) { _, _ -> showCustomManager() }
             .show()
     }
 
@@ -549,9 +619,9 @@ class MainActivity : AppCompatActivity() {
         sb.appendLine("设备: Android ${android.os.Build.VERSION.RELEASE} (${android.os.Build.MODEL})")
         sb.appendLine("App 版本: ${BuildConfig.VERSION_NAME}")
         sb.appendLine()
-        for ((_, entry) in ENTRIES) {
-            sb.appendLine("【${entry.title}】")
-            for (chain in entry.chains) {
+        for (card in allCards()) {
+            sb.appendLine("【${card.title}】")
+            for (chain in card.entry.chains) {
                 val installed = isAppInstalled(chain.pkg)
                 sb.appendLine(" 目标App ${if (installed) "✓已安装" else "✗未安装"} (${chain.pkg})")
                 for (uri in chain.uris) {
@@ -642,6 +712,440 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
+    // ---------- 统一卡片模型：内置卡 + 自定义卡 ----------
+
+    /** iconKey 找不到时回退到拼多多图标，避免自定义数据损坏导致渲染崩溃 */
+    private fun metaFor(iconKey: String): ItemMeta =
+        itemMeta[iconKey]
+            ?: itemMeta[KEY_PDD_PENDING]
+            ?: ItemMeta(
+                R.string.short_pdd_pending,
+                R.string.desc_pdd_pending,
+                R.drawable.ic_pdd,
+                R.color.tile_pdd_pending
+            )
+
+    private fun builtinCards(): List<CardModel> {
+        val result = mutableListOf<CardModel>()
+        groups.forEach { (groupKey, def) ->
+            def.defaultItems.forEach itemLoop@ { key ->
+                val entry = ENTRIES[key] ?: return@itemLoop
+                val meta = itemMeta[key] ?: return@itemLoop
+                result.add(
+                    CardModel(
+                        key = key,
+                        title = getString(meta.titleRes),
+                        desc = getString(meta.descRes),
+                        iconKey = key,
+                        group = groupKey,
+                        entry = entry,
+                        custom = false
+                    )
+                )
+            }
+        }
+        return result
+    }
+
+    private fun customCards(): List<CardModel> {
+        val raw = prefs.getString(PREF_CUSTOM_CARDS, null)
+        if (raw.isNullOrBlank()) return emptyList()
+        return try {
+            val array = JSONArray(raw)
+            val result = mutableListOf<CardModel>()
+            for (i in 0 until array.length()) {
+                val obj = array.optJSONObject(i) ?: continue
+                cardFromJson(obj)?.let { result.add(it) }
+            }
+            result
+        } catch (e: Exception) {
+            // 数据损坏时退回空列表，首页仍可正常显示内置卡片
+            emptyList()
+        }
+    }
+
+    private fun allCards(): List<CardModel> = builtinCards() + customCards()
+
+    private fun cardsByKey(): Map<String, CardModel> = allCards().associateBy { it.key }
+
+    private fun cardFromJson(obj: JSONObject): CardModel? {
+        val key = obj.optString("key")
+        if (!key.startsWith(CUSTOM_KEY_PREFIX)) return null
+
+        val group = obj.optString("group", GROUP_CODE)
+            .takeIf { groups.containsKey(it) } ?: GROUP_CODE
+
+        val chains = mutableListOf<Chain>()
+        val chainsJson = obj.optJSONArray("chains")
+        if (chainsJson != null) {
+            for (i in 0 until chainsJson.length()) {
+                val chainJson = chainsJson.optJSONObject(i) ?: continue
+                val pkg = chainJson.optString("pkg")
+                val uris = mutableListOf<String>()
+                val urisJson = chainJson.optJSONArray("uris")
+                if (urisJson != null) {
+                    for (j in 0 until urisJson.length()) {
+                        val uri = urisJson.optString(j)
+                        if (uri.isNotEmpty()) uris.add(uri)
+                    }
+                }
+                if (pkg.isNotEmpty() || uris.isNotEmpty()) {
+                    chains.add(Chain(pkg, uris))
+                }
+            }
+        }
+
+        val openAppPkgs = mutableListOf<String>()
+        val pkgsJson = obj.optJSONArray("openAppPkgs")
+        if (pkgsJson != null) {
+            for (i in 0 until pkgsJson.length()) {
+                val pkg = pkgsJson.optString(i)
+                if (pkg.isNotEmpty()) openAppPkgs.add(pkg)
+            }
+        }
+
+        val title = obj.optString("title")
+        val desc = obj.optString("desc")
+        val iconKey = obj.optString("iconKey").ifEmpty { KEY_PDD_PENDING }
+        val webUri = obj.optString("webUri").takeIf { it.isNotEmpty() }
+        val entry = Entry(
+            title = title,
+            chains = chains,
+            openAppPkgs = openAppPkgs,
+            webUri = webUri
+        )
+        return CardModel(
+            key = key,
+            title = title,
+            desc = desc,
+            iconKey = iconKey,
+            group = group,
+            entry = entry,
+            custom = true
+        )
+    }
+
+    private fun cardToJson(card: CardModel): JSONObject {
+        val obj = JSONObject()
+        obj.put("key", card.key)
+        obj.put("title", card.title)
+        obj.put("desc", card.desc)
+        obj.put("iconKey", card.iconKey)
+        obj.put("group", card.group)
+        obj.put("webUri", card.entry.webUri ?: "")
+        val chains = JSONArray()
+        card.entry.chains.forEach { chain ->
+            val chainJson = JSONObject()
+            chainJson.put("pkg", chain.pkg)
+            chainJson.put("uris", JSONArray(chain.uris))
+            chains.put(chainJson)
+        }
+        obj.put("chains", chains)
+        obj.put("openAppPkgs", JSONArray(card.entry.openAppPkgs))
+        return obj
+    }
+
+    private fun saveCustomCards(cards: List<CardModel>) {
+        val array = JSONArray()
+        cards.forEach { array.put(cardToJson(it)) }
+        prefs.edit().putString(PREF_CUSTOM_CARDS, array.toString()).apply()
+    }
+
+    private fun upsertCustomCard(card: CardModel) {
+        val cards = customCards().toMutableList()
+        val index = cards.indexOfFirst { it.key == card.key }
+        if (index >= 0) cards[index] = card else cards.add(card)
+        saveCustomCards(cards)
+    }
+
+    /** 时间戳 key，冲突时加后缀，避免同一毫秒内连续复制产生重复 key */
+    private fun newCustomKey(used: Set<String>): String {
+        var suffix = 0
+        while (true) {
+            val base = CUSTOM_KEY_PREFIX + System.currentTimeMillis()
+            val key = if (suffix == 0) base else "${base}_$suffix"
+            if (key !in used) return key
+            suffix++
+        }
+    }
+
+    private fun newCustomKey(): String = newCustomKey(allCards().map { it.key }.toSet())
+
+    /** 复制任意卡片为自定义卡：内置链原样深拷贝，自定义卡则沿用其 iconKey */
+    private fun newCustomFrom(source: CardModel) {
+        val card = CardModel(
+            key = newCustomKey(),
+            title = source.title + " 副本",
+            desc = source.desc,
+            iconKey = source.iconKey,
+            group = source.group,
+            entry = source.entry.copy(
+                chains = source.entry.chains.map { Chain(it.pkg, it.uris.toList()) },
+                openAppPkgs = source.entry.openAppPkgs.toList(),
+                webUri = source.entry.webUri
+            ),
+            custom = true
+        )
+        saveCustomCards(customCards() + card)
+        appendToSavedOrder(card)
+        buildHome()
+        // 复制后立即让用户改名，避免多张「副本」难以区分
+        showCustomEditDialog(card)
+    }
+
+    /** 以本组第一个内置卡为模板新建空白自定义卡 */
+    private fun createBlankCustom(groupKey: String) {
+        val templateKey = groups[groupKey]?.defaultItems?.firstOrNull()
+        val template = templateKey?.let { ENTRIES[it] }
+        val entry = template?.copy(
+            title = getString(R.string.custom_entry_title),
+            chains = emptyList(),
+            webUri = null
+        ) ?: Entry(getString(R.string.custom_entry_title), chains = emptyList())
+        val card = CardModel(
+            key = newCustomKey(),
+            title = getString(R.string.custom_entry_title),
+            desc = "",
+            iconKey = templateKey ?: KEY_PDD_PENDING,
+            group = groupKey,
+            entry = entry,
+            custom = true
+        )
+        saveCustomCards(customCards() + card)
+        appendToSavedOrder(card)
+        buildHome()
+        showCustomEditDialog(card)
+    }
+
+    /** 只有在用户已经保存过顺序时才需要手动追加；否则 currentItemOrder 会自动补到末尾 */
+    private fun appendToSavedOrder(card: CardModel) {
+        val prefKey = PREF_ORDER_ITEMS + card.group
+        val saved = prefs.getString(prefKey, null) ?: return
+        val keys = saved.split(",").filter { it.isNotEmpty() }.toMutableList()
+        if (card.key !in keys) {
+            keys.add(card.key)
+            prefs.edit().putString(prefKey, keys.joinToString(",")).apply()
+        }
+    }
+
+    // ---------- 长按菜单、自定义卡编辑与删除 ----------
+
+    private fun showCardMenu(card: CardModel) {
+        val actions = if (card.custom) {
+            arrayOf(
+                getString(R.string.menu_edit_card),
+                getString(R.string.menu_copy_custom),
+                getString(R.string.menu_delete_custom)
+            )
+        } else {
+            arrayOf(
+                getString(R.string.menu_edit_links),
+                getString(R.string.menu_copy_custom)
+            )
+        }
+        AlertDialog.Builder(this)
+            .setTitle(card.title)
+            .setItems(actions) { _, which ->
+                if (card.custom) {
+                    when (which) {
+                        0 -> showCustomEditDialog(card)
+                        1 -> newCustomFrom(card)
+                        2 -> confirmDeleteCustom(card)
+                    }
+                } else {
+                    when (which) {
+                        0 -> showEditDialog(card.key)
+                        1 -> newCustomFrom(card)
+                    }
+                }
+            }
+            .show()
+    }
+
+    private fun confirmDeleteCustom(card: CardModel) {
+        AlertDialog.Builder(this)
+            .setMessage(getString(R.string.delete_confirm, card.title))
+            .setPositiveButton(R.string.delete) { _, _ -> deleteCustomCard(card) }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
+    private fun deleteCustomCard(card: CardModel) {
+        saveCustomCards(customCards().filter { it.key != card.key })
+
+        // 级联清理，避免残留 key 继续影响隐藏状态与排序
+        val hidden = hiddenKeys().toMutableSet()
+        if (hidden.remove(card.key)) {
+            prefs.edit().putString(PREF_HIDDEN, hidden.joinToString(",")).apply()
+        }
+        val orderKey = PREF_ORDER_ITEMS + card.group
+        prefs.getString(orderKey, null)?.let { saved ->
+            val remaining = saved.split(",")
+                .filter { it.isNotEmpty() && it != card.key }
+            prefs.edit().putString(orderKey, remaining.joinToString(",")).apply()
+        }
+        buildHome()
+    }
+
+    private fun showCustomEditDialog(card: CardModel) {
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), 0)
+        }
+        val titleInput = EditText(this).apply {
+            hint = getString(R.string.custom_title_hint)
+            setText(card.title)
+            setSingleLine(true)
+            setSelection(text.length)
+        }
+        val descInput = EditText(this).apply {
+            hint = getString(R.string.custom_desc_hint)
+            setText(card.desc)
+            setSingleLine(true)
+        }
+        val linkInput = EditText(this).apply {
+            hint = getString(R.string.custom_link_hint)
+            setText(card.entry.chains.flatMap { it.uris }.joinToString("\n"))
+            setSingleLine(false)
+            minLines = 4
+            gravity = Gravity.TOP
+        }
+        val iconHint = TextView(this).apply {
+            text = getString(R.string.custom_icon_hint)
+            textSize = 11f
+            setTextColor(ContextCompat.getColor(context, R.color.text_tertiary))
+            setPadding(0, dp(8), 0, 0)
+        }
+        container.addView(titleInput)
+        container.addView(descInput)
+        container.addView(linkInput)
+        container.addView(iconHint)
+
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(R.string.custom_edit_title)
+            .setView(container)
+            .setPositiveButton(R.string.save, null)
+            .setNegativeButton(R.string.cancel, null)
+            .create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val title = titleInput.text.toString().trim()
+                if (title.isEmpty()) {
+                    Toast.makeText(this, R.string.title_required, Toast.LENGTH_SHORT).show()
+                    return@setOnClickListener
+                }
+                val lines = linkInput.text.toString()
+                    .split("\n")
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                // 没有包名输入框：保留原链的 pkg；空白新建卡则用空 pkg 表示不限定包名
+                val pkg = card.entry.chains.firstOrNull()?.pkg ?: ""
+                val chains = if (lines.isEmpty()) emptyList() else listOf(Chain(pkg, lines))
+                upsertCustomCard(
+                    card.copy(
+                        title = title,
+                        desc = descInput.text.toString().trim(),
+                        entry = card.entry.copy(title = title, chains = chains)
+                    )
+                )
+                buildHome()
+                dialog.dismiss()
+            }
+        }
+        dialog.show()
+    }
+
+    // ---------- 自定义卡管理：列表、导出、导入 ----------
+
+    private fun showCustomManager() {
+        val cards = customCards()
+        val listText = if (cards.isEmpty()) {
+            getString(R.string.custom_none)
+        } else {
+            cards.joinToString("\n") { "· ${it.title}" }
+        }
+        AlertDialog.Builder(this)
+            .setTitle(R.string.custom_manager_title)
+            .setMessage(listText)
+            .setPositiveButton(R.string.close, null)
+            .setNeutralButton(R.string.export_clipboard) { _, _ -> exportCustomCards() }
+            .setNegativeButton(R.string.import_clipboard) { _, _ -> importCustomCards() }
+            .show()
+    }
+
+    private fun exportCustomCards() {
+        if (customCards().isEmpty()) {
+            Toast.makeText(this, R.string.export_empty, Toast.LENGTH_SHORT).show()
+            return
+        }
+        val json = prefs.getString(PREF_CUSTOM_CARDS, "[]") ?: "[]"
+        val encoded = Base64.encodeToString(json.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+        val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        clipboard.setPrimaryClip(ClipData.newPlainText("QuickJump custom cards", encoded))
+        Toast.makeText(this, R.string.export_done, Toast.LENGTH_SHORT).show()
+    }
+
+    private fun importCustomCards() {
+        val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        val text = clipboard.primaryClip
+            ?.getItemAt(0)
+            ?.coerceToText(this)
+            ?.toString()
+            ?.trim()
+        if (text.isNullOrEmpty()) {
+            Toast.makeText(this, R.string.import_failed, Toast.LENGTH_SHORT).show()
+            return
+        }
+        try {
+            val decoded = Base64.decode(text, Base64.DEFAULT)
+            val array = JSONArray(String(decoded, Charsets.UTF_8))
+            val merged = customCards().toMutableList()
+            val existingKeys = merged.map { it.key }.toMutableSet()
+            val usedKeys = allCards().map { it.key }.toMutableSet()
+            var imported = 0
+            var skipped = 0
+            for (i in 0 until array.length()) {
+                val obj = array.optJSONObject(i)
+                if (obj == null) {
+                    skipped++
+                    continue
+                }
+                var key = obj.optString("key")
+                if (!key.startsWith(CUSTOM_KEY_PREFIX)) {
+                    key = newCustomKey(usedKeys)
+                    obj.put("key", key)
+                }
+                if (key in existingKeys) {
+                    // 与已有自定义卡重复：跳过，避免重复导入
+                    skipped++
+                    continue
+                }
+                if (key in usedKeys) {
+                    key = newCustomKey(usedKeys)
+                    obj.put("key", key)
+                }
+                val card = cardFromJson(obj)
+                if (card == null) {
+                    skipped++
+                    continue
+                }
+                merged.add(card)
+                existingKeys.add(card.key)
+                usedKeys.add(card.key)
+                imported++
+            }
+            saveCustomCards(merged)
+            buildHome()
+            Toast.makeText(
+                this,
+                getString(R.string.import_result, imported, skipped),
+                Toast.LENGTH_SHORT
+            ).show()
+        } catch (e: Exception) {
+            Toast.makeText(this, R.string.import_failed, Toast.LENGTH_SHORT).show()
+        }
+    }
+
     companion object {
         private const val PREFS_NAME = "entry_config"
         private const val EXTRA_TARGET = "jump_target"
@@ -658,6 +1162,8 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_KS = "ks"
         private const val KEY_DEWU = "dewu"
         private const val KEY_VIP = "vip"
+        private const val KEY_TAOBAO_ORDERS = "taobao_orders"
+        private const val KEY_CAINIAO_HOME = "cainiao_home"
 
         // 分组与排序（保存在本机）
         private const val GROUP_CODE = "code"
@@ -665,6 +1171,8 @@ class MainActivity : AppCompatActivity() {
         private const val PREF_ORDER_GROUPS = "order_groups"
         private const val PREF_ORDER_ITEMS = "order_items_"
         private const val PREF_HIDDEN = "hidden_items"
+        private const val PREF_CUSTOM_CARDS = "custom_cards"
+        private const val CUSTOM_KEY_PREFIX = "custom:"
 
         // 常用包名
         private const val PKG_DOUYIN = "com.ss.android.ugc.aweme"          // 抖音
@@ -865,6 +1373,34 @@ class MainActivity : AppCompatActivity() {
                 ),
                 openAppPkgs = listOf("com.achievo.vipshop"),
                 webUri = "https://m.vip.com/"
+            ),
+
+            // 13) 淘宝订单：淘宝「我的订单」页非官方开放入口，App 大版本更新后可能失效；失效可长按改链。
+            //     若 taobao://go/my_orders 在部分版本失效，会自动退到「直接拉起淘宝 App」，
+            //     不再使用 tbopen H5 壳（H5 壳会顶掉原生订单页）。
+            KEY_TAOBAO_ORDERS to Entry(
+                title = "淘宝订单",
+                chains = listOf(
+                    Chain(
+                        pkg = "com.taobao.taobao",
+                        uris = listOf(
+                            "taobao://go/my_orders",
+                            "taobao://m.taobao.com/tbopen/index.html?h5Url=https%3A%2F%2Fh5.m.taobao.com%2Fawp%2Fmtb%2Folist.htm&action=ali.open.nav&module=h5&bootImage=0",
+                            "https://h5.m.taobao.com/awp/mtb/olist.htm"
+                        )
+                    )
+                ),
+                openAppPkgs = listOf("com.taobao.taobao"),
+                webUri = "https://h5.m.taobao.com/awp/mtb/olist.htm"
+            ),
+
+            // 14) 菜鸟首页：刻意不配深链——菜鸟 router 路径随版本多变，
+            //     塞失效路径会误判为「未安装」，故直接拉起 App。
+            KEY_CAINIAO_HOME to Entry(
+                title = "菜鸟首页",
+                chains = emptyList(),
+                openAppPkgs = listOf("com.cainiao.wireless"),
+                webUri = null
             )
         )
     }
