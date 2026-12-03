@@ -497,9 +497,14 @@ class MainActivity : AppCompatActivity() {
         val base = card.entry
         val custom = loadCustomUris(key)
         val first = base.chains.firstOrNull()
-        val entry = if (custom.isNotEmpty() && first != null) {
-            // 自定义链接替换第一条链；其余内置链仍作为兜底
-            base.copy(chains = listOf(first.copy(uris = custom)) + base.chains.drop(1))
+        val entry = if (custom.isNotEmpty()) {
+            if (first != null) {
+                // 自定义链接替换第一条链；其余内置链仍作为兜底
+                base.copy(chains = listOf(first.copy(uris = custom)) + base.chains.drop(1))
+            } else {
+                // 原本无链的入口（如菜鸟首页）：用 openAppPkgs 首项新建链；空串表示不限定包名
+                base.copy(chains = listOf(Chain(base.openAppPkgs.firstOrNull() ?: "", custom)))
+            }
         } else {
             base
         }
@@ -676,7 +681,7 @@ class MainActivity : AppCompatActivity() {
     /** 长按按钮：编辑该入口的 deeplink 列表，每行一条，按顺序尝试 */
     private fun showEditDialog(key: String) {
         val base = ENTRIES.getValue(key)
-        val current = loadCustomUris(key).ifEmpty { base.chains.first().uris }
+        val current = loadCustomUris(key).ifEmpty { base.chains.firstOrNull()?.uris ?: emptyList() }
         val input = EditText(this).apply {
             setText(current.joinToString("\n"))
             setSingleLine(false)
