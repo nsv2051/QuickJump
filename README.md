@@ -58,7 +58,7 @@
 
 ## 下载安装
 
-前往 [Releases](https://github.com/Haven-Lv/QuickJump/releases) 下载最新 APK，传到手机直接安装（需允许「安装未知应用」）。
+前往 [Releases](https://github.com/nsv2051/QuickJump/releases) 下载最新 APK，传到手机直接安装（需允许「安装未知应用」）。
 
 从旧版本升级可直接覆盖安装，无需卸载。
 
