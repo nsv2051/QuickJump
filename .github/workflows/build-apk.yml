@@ -2,11 +2,26 @@ name: Build APK
 
 on:
   push:
-    branches: [ main ]
+    branches:
+      - main
+      - 'mark-latest/*'
+      - 'release-notes/*'
+      - 'republish/*'
+      - 'clean-runs/*'
+    tags: [ 'v*' ]
   workflow_dispatch:
+    inputs:
+      mark_latest_tag:
+        description: 'Tag to mark as latest release (optional, e.g. v3.1314.525)'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
 
 jobs:
   build:
+    if: ${{ !startsWith(github.ref, 'refs/heads/mark-latest/') && !startsWith(github.ref, 'refs/heads/release-notes/') && !startsWith(github.ref, 'refs/heads/republish/') && !startsWith(github.ref, 'refs/heads/clean-runs/') }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -101,3 +116,258 @@ jobs:
         with:
           name: QuickJump-release
           path: app/build/outputs/apk/release/*.apk
+
+      - name: Prepare release asset
+        id: prepare
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          V="${GITHUB_REF_NAME#v}"
+          mkdir -p release-upload
+          if [ -f "QuickJump-$V.apk" ]; then
+            cp "QuickJump-$V.apk" "release-upload/QuickJump-$V.apk"
+          else
+            cp app/build/outputs/apk/release/app-release.apk "release-upload/QuickJump-$V.apk"
+          fi
+
+          AAPT2="$ANDROID_HOME/build-tools/34.0.0/aapt2"
+          if [ -x "$AAPT2" ]; then
+            BADGING="$("$AAPT2" dump badging "release-upload/QuickJump-$V.apk")"
+            VERSION_NAME="$(printf '%s\n' "$BADGING" | sed -n "s/^package:.*versionName='\([^']*\)'.*/\1/p" | head -n1)"
+            if [ "$VERSION_NAME" != "$V" ]; then
+              echo "versionName mismatch: apk='$VERSION_NAME' tag='$V'" >&2
+              exit 1
+            fi
+          else
+            echo "WARNING: aapt2 not found at $AAPT2, skipping versionName check" >&2
+          fi
+
+          ls -l release-upload
+          sha256sum release-upload/*.apk
+
+          EXISTING=$(curl -sS -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/tags/${GITHUB_REF_NAME}" || true)
+          COUNT=$(printf '%s' "$EXISTING" | python3 -c "
+          import json,sys
+          try:
+              d=json.load(sys.stdin)
+          except Exception:
+              print(0); raise SystemExit
+          print(len(d.get('assets',[])) if d.get('id') else 0)
+          ")
+          echo "existing_assets=$COUNT"
+          if [ "$COUNT" -gt 0 ]; then
+            echo "release ${GITHUB_REF_NAME} 已有 asset，跳过发布以免覆盖已发布字节" | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "skip_publish=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip_publish=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v') && steps.prepare.outputs.skip_publish != 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          files: release-upload/QuickJump-*.apk
+          tag_name: ${{ github.ref_name }}
+          name: QuickJump ${{ github.ref_name }}
+          body_path: DOWNLOAD.md
+          draft: false
+          prerelease: false
+          make_latest: 'true'
+          fail_on_unmatched_files: true
+
+      - name: Mark release as latest
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.mark_latest_tag != ''
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.event.inputs.mark_latest_tag }}
+        run: |
+          set -euo pipefail
+          RELEASE_JSON=$(curl -sS -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/tags/${TAG}")
+          RELEASE_ID=$(echo "$RELEASE_JSON" | python3 -c "import json,sys; d=json.load(sys.stdin); assert d.get('id'), 'GET release failed: '+str(d.get('message')); print(d['id'])")
+          RESP=$(curl -sS -X PATCH \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            -d '{"make_latest":"true"}' \
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}")
+          echo "$RESP" | python3 -c "import json,sys; d=json.load(sys.stdin); assert d.get('tag_name'), 'PATCH failed: '+str(d.get('message')); print('latest ok tag=',d['tag_name'],'make_latest=',d.get('make_latest'))"
+
+  mark-latest:
+    if: startsWith(github.ref, 'refs/heads/mark-latest/')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Mark release as latest
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME#mark-latest/}"
+          echo "marking $TAG as latest"
+          RELEASE_JSON=$(curl -sS -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/tags/${TAG}")
+          RELEASE_ID=$(echo "$RELEASE_JSON" | python3 -c "import json,sys; d=json.load(sys.stdin); assert d.get('id'), 'GET release failed: '+str(d.get('message')); print(d['id'])")
+          RESP=$(curl -sS -X PATCH \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            -d '{"make_latest":"true"}' \
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}")
+          echo "$RESP" | python3 -c "import json,sys; d=json.load(sys.stdin); assert d.get('tag_name'), 'PATCH failed: '+str(d.get('message')); print('latest ok tag=',d['tag_name'],'make_latest=',d.get('make_latest'))"
+
+  release-notes:
+    if: startsWith(github.ref, 'refs/heads/release-notes/')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Sync release body from DOWNLOAD.md
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME#release-notes/}"
+          echo "syncing body for $TAG"
+          RELEASE_JSON=$(curl -sS -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/tags/${TAG}")
+          RELEASE_ID=$(echo "$RELEASE_JSON" | python3 -c "import json,sys; d=json.load(sys.stdin); assert d.get('id'), 'GET release failed: '+str(d.get('message')); print(d['id'])")
+          python3 - <<'PY' > payload.json
+          import json
+          body=open('DOWNLOAD.md',encoding='utf-8').read()
+          print(json.dumps({'body':body}))
+          PY
+          RESP=$(curl -sS -X PATCH \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            --data-binary @payload.json \
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}")
+          echo "$RESP" | python3 -c "import json,sys; d=json.load(sys.stdin); assert d.get('tag_name'), 'PATCH failed: '+str(d.get('message')); print('body synced tag=',d['tag_name'],'len=',len(d.get('body') or ''))"
+
+  republish:
+    if: startsWith(github.ref, 'refs/heads/republish/')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Show source apk
+        id: src
+        shell: bash
+        run: |
+          set -euo pipefail
+          ls -l QuickJump-*.apk
+          sha256sum QuickJump-*.apk
+          echo "tag=${GITHUB_REF_NAME#republish/}" >> "$GITHUB_OUTPUT"
+
+      - name: Replace release asset
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.src.outputs.tag }}
+          name: QuickJump ${{ steps.src.outputs.tag }}
+          files: QuickJump-*.apk
+          body_path: DOWNLOAD.md
+          draft: false
+          prerelease: false
+          fail_on_unmatched_files: true
+          overwrite_files: true
+
+  clean-runs:
+    if: startsWith(github.ref, 'refs/heads/clean-runs/')
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - name: Prune workflow runs
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -uo pipefail
+          KEEP=2
+          CUR="${GITHUB_RUN_ID}"
+          TMP="$(mktemp)"
+          for page in 1 2 3 4 5; do
+            code=$(curl -sS -o "$TMP.$page" -w '%{http_code}' \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              -H "Accept: application/vnd.github+json" \
+              -H "X-GitHub-Api-Version: 2022-11-28" \
+              "https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/runs?per_page=100&page=${page}")
+            echo "list page ${page} -> ${code}"
+            [ "$code" = "200" ] && cat "$TMP.$page" >> "$TMP"
+            echo >> "$TMP"
+          done
+          DEL=$(KEEP="$KEEP" CUR="$CUR" python3 - "$TMP" <<'PY'
+          import json, os, sys
+          keep = int(os.environ['KEEP'])
+          cur = os.environ['CUR']
+          text = open(sys.argv[1], encoding='utf-8').read()
+          dec = json.JSONDecoder()
+          pos = 0
+          rows = []
+          while pos < len(text):
+              while pos < len(text) and text[pos] in ' \t\r\n':
+                  pos += 1
+              if pos >= len(text):
+                  break
+              try:
+                  obj, pos = dec.raw_decode(text, pos)
+              except Exception:
+                  break
+              for r in obj.get('workflow_runs', []) or []:
+                  rid = str(r.get('id'))
+                  br = r.get('head_branch') or ''
+                  if rid == cur:
+                      rows.append((rid, r.get('created_at') or '', True))
+                  elif r.get('conclusion') == 'success':
+                      rows.append((rid, r.get('created_at') or '', not br.startswith('clean-runs/')))
+          seen = set()
+          uniq = []
+          for rid, ts, real in sorted(rows, key=lambda x: x[1], reverse=True):
+              if rid in seen:
+                  continue
+              seen.add(rid)
+              uniq.append((rid, ts, real))
+          real_ids = [rid for rid, _, is_real in uniq if is_real and rid != cur]
+          keep_ids = {cur}
+          keep_ids.update(real_ids[:max(keep - 1, 0)])
+          print('KEPT=' + ','.join(sorted(keep_ids)), file=sys.stderr)
+          print('CANDIDATES=' + str(len(uniq)), file=sys.stderr)
+          for rid, _, _ in uniq:
+              if rid not in keep_ids:
+                  print(rid)
+          PY
+          )
+          echo "delete list:"; echo "$DEL"
+          if [ -z "${DEL// /}" ]; then
+            echo "无需删除"
+          else
+            ok=0; bad=0
+            for id in $DEL; do
+              code=$(curl -sS -o /dev/null -w '%{http_code}' -X DELETE \
+                -H "Authorization: Bearer $GH_TOKEN" \
+                -H "Accept: application/vnd.github+json" \
+                -H "X-GitHub-Api-Version: 2022-11-28" \
+                "https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/runs/${id}")
+              echo "run $id -> $code"
+              if [ "$code" = "204" ]; then ok=$((ok+1)); else bad=$((bad+1)); fi
+            done
+            echo "deleted=${ok} failed=${bad}"
+            echo "### 保留最新 2 条，删除 ${ok} 条（失败 ${bad}）" >> "$GITHUB_STEP_SUMMARY"
+          fi
