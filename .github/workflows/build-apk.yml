@@ -346,10 +346,14 @@ jobs:
               for r in obj.get('workflow_runs', []) or []:
                   rid = str(r.get('id'))
                   br = r.get('head_branch') or ''
+                  concl = r.get('conclusion')
+                  status = r.get('status')
                   if rid == cur:
                       rows.append((rid, r.get('created_at') or '', True))
-                  elif r.get('conclusion') == 'success':
+                  elif status == 'completed' and concl == 'success':
                       rows.append((rid, r.get('created_at') or '', not br.startswith('clean-runs/')))
+                  elif status == 'completed':
+                      rows.append((rid, r.get('created_at') or '', False))
           seen = set()
           uniq = []
           for rid, ts, real in sorted(rows, key=lambda x: x[1], reverse=True):
